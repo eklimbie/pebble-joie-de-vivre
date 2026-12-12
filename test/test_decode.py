@@ -170,5 +170,21 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(daily, 'rb') as f, open(os.path.join(HERE, 'build', 'summary.csv'), 'rb') as g:
         eq(f.read(), g.read(), 'daily CSV from the archive == the summary CSV')
 
+# Schema 3: the altitudes (test_pkjs.js writes an archive with nights at altitude).
+alt = dec.load(os.path.join(HERE, 'build', 'export-altitude.json'))
+eq(alt['schema_version'], 3, 'schema 3 read')
+out = io.StringIO()
+dec.describe(alt, out)
+check('altitude tries: 11, 9 of them fresh; nights with an altitude: 3' in out.getvalue(), 'describe: ' + out.getvalue())
+with tempfile.TemporaryDirectory() as tmp:
+    daily = os.path.join(tmp, 'd.csv')
+    with contextlib.redirect_stdout(io.StringIO()):
+        dec.main([os.path.join(HERE, 'build', 'export-altitude.json'), '--daily', daily])
+    with open(daily, 'rb') as f, open(os.path.join(HERE, 'build', 'summary-altitude.csv'), 'rb') as g:
+        eq(f.read(), g.read(), 'schema 3: daily CSV from the archive == the summary CSV, altitudes included')
+out = io.StringIO()
+dec.describe(archive, out)
+check('altitude tries: 0, 0 of them fresh' in out.getvalue(), 'describe: no tries')
+
 print('decode: %d checks, %d failures' % (checks, failures))
 sys.exit(1 if failures else 0)

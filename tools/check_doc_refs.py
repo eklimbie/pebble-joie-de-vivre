@@ -97,7 +97,7 @@ def files_to_check():
     code = [f for f in tracked
             if f.startswith(("src/", "test/", "tools/", "spikes/")) or f == "wscript"]
     code = [f for f in code if f.endswith(CODE_SUFFIXES) and f not in GENERATED
-            and f != "tools/check_doc_refs.py"]
+            and f != "tools/check_doc_refs.py" and (ROOT / f).exists()]  # deleted, not yet committed
     return code + LIVING_DOCS
 
 

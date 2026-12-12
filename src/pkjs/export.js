@@ -8,11 +8,15 @@
 // watch's offset log (key "z", tz.c) says, so a day of minutes holds 1,380 to
 // 2,048 of them; dayStart() and dayMinutes() are tz.c's, in JS.
 //
+// The altitude tries (§9.4) are read here too, for altitude.js, which keeps
+// them, and for the export: each night's altitude in the daily rows, and every
+// try in the archive (D-120).
+//
 // In a launch (§3): when the settings page opens (index.js builds the files
-// into it), when the plugin saves to a folder, and in sync (index.js checks
-// each minute block's length with dayMinutes).
-// Spec: §9.3; D-45, D-46, D-83, D-84, D-88, D-111, D-113. The formats, field
-// by field: docs/user/EXPORT-FORMATS.md (change it with this file).
+// into it), when the plugin saves to a folder, in sync (index.js checks each
+// minute block's length with dayMinutes), and when altitude.js keeps a try.
+// Spec: §9.3, §9.4; D-45, D-46, D-83, D-84, D-88, D-111, D-113, D-120. The
+// formats, field by field: docs/user/EXPORT-FORMATS.md (change it with this file).
 
 var DF = { VALID: 1, MAIN_SLEEP: 2, RHR_VALID: 4, SRI_VALID: 8, PAUSED: 16, PARTIAL: 32, ZONE_OVERRIDE: 64,
            TRAVEL: 128 };
@@ -20,8 +24,8 @@ var SESSION_TYPES = { 1: 'sleep', 2: 'restful_sleep', 4: 'walk', 8: 'run', 16: '
 
 var COLUMNS = ['date', 'steps', 'worn_hours', 'zone_low', 'zone_high', 'in_zone', 'long_still_spells',
                'longest_still_min', 'still_min', 'sleep_start', 'sleep_end', 'time_in_bed_min',
-               'estimated_sleep_min', 'nap_min', 'resting_hr_bpm', 'rhr_samples', 'sri_7d',
-               'utc_offset_min', 'flags', 'algo_version'];
+               'estimated_sleep_min', 'nap_min', 'resting_hr_bpm', 'rhr_samples', 'altitude_m',
+               'position_acc_m', 'sri_7d', 'utc_offset_min', 'flags', 'algo_version'];
 
 // Minute blocks (§5): 42 minutes each, the last one shorter; 35 for a day of 24 hours, at most
 // 49 (2,048 minutes). 6 bytes a minute, a multiple of 3, so a day's base64 is its blocks'
@@ -89,6 +93,22 @@ function blockMinutes(n, block) {
   return left <= 0 ? 0 : left < PER_BLOCK ? left : PER_BLOCK;
 }
 
+// The UTC offset (minutes) at UTC second t: the last change at or before t; the first entry
+// also covers every earlier time.
+function offsetAt(log, t) {
+  var off = log[0][1];
+  for (var i = 0; i < log.length && log[i][0] <= t; i++) off = log[i][1];
+  return off;
+}
+
+// A clock time on the watch, in minutes from the local midnight of date, as UTC seconds.
+// dayOffset: the day's UTC offset at its start, which alone counts without a log. Near a change
+// of offset the clock time may have happened twice or not at all; then within an hour.
+function clockUtc(log, date, min, dayOffset) {
+  var t = (dayIndex(date) + EPOCH_DAYS_1970) * 86400 + min * 60;
+  return t - (log ? offsetAt(log, t - dayOffset * 60) : dayOffset) * 60;
+}
+
 // "2026-12-08" plus n days
 function addDays(date, n) {
   var t = Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10)) + n * 86400000;
@@ -122,8 +142,9 @@ function fileName(kind, ms, part) {
          (kind === 'summary' ? '.csv' : '.json');
 }
 
-// One day as the CSV and the archive's "daily" list have it (null = none).
-function dailyRow(date, d) {
+// One day as the CSV and the archive's "daily" list have it (null = none). night: the try that
+// gives the night's altitude (nightAltitude), or null.
+function dailyRow(date, d, night) {
   var sleep = (d.flags & DF.MAIN_SLEEP) !== 0;
   return {
     date: date,
@@ -142,6 +163,8 @@ function dailyRow(date, d) {
     nap_min: d.nap_min,
     resting_hr_bpm: (d.flags & DF.RHR_VALID) ? d.rhr_bpm : null,
     rhr_samples: d.rhr_samples,
+    altitude_m: night ? night.alt : null,
+    position_acc_m: night ? night.acc : null,
     sri_7d: d.sri_7d === undefined ? null : d.sri_7d,
     utc_offset_min: d.utc_offset_min,
     flags: d.flags,
@@ -156,6 +179,59 @@ function readJSON(get, key) {
   if (v === null || v === undefined) return null;
   try { return JSON.parse(v); } catch (e) { return null; }
 }
+
+// ------------------------------------------------------------ altitude (§9.4, D-120)
+
+// A try as altitude.js keeps it: t (ms), src, ms (the wait), alt and acc (whole metres or null),
+// fresh, err (text or null).
+var ALT_SOURCES = ['launch', 'now', 'on'];
+function isNum(v) { return typeof v === 'number' && isFinite(v); }
+function isNumOrNull(v) { return v === null || isNum(v); }
+function okTry(e) {
+  return e !== null && typeof e === 'object' && isNum(e.t) && ALT_SOURCES.indexOf(e.src) >= 0 && isNum(e.ms) &&
+         isNumOrNull(e.alt) && isNumOrNull(e.acc) && typeof e.fresh === 'boolean' &&
+         (e.err === null || typeof e.err === 'string');
+}
+
+// The month a try is kept under (key "a:YYYY-MM"), in UTC.
+function altMonth(t) { return new Date(t).toISOString().slice(0, 7); }
+
+// The tries kept for one month, oldest first; those not well formed are left out.
+function altTries(get, month) {
+  var v = readJSON(get, 'a:' + month);
+  return Array.isArray(v) ? v.filter(okTry) : [];
+}
+
+// Every try, oldest first: the months listed in key "alt".
+function altitudes(get) {
+  var st = readJSON(get, 'alt'), out = [], seen = {};
+  var months = st && Array.isArray(st.months) ? st.months : [];
+  for (var i = 0; i < months.length; i++) {
+    var m = months[i];
+    if (typeof m !== 'string' || !/^\d{4}-\d{2}$/.test(m) || seen[m]) continue;
+    seen[m] = true;
+    out = out.concat(altTries(get, m));
+  }
+  return out.sort(function (a, b) { return a.t - b.t; });
+}
+
+var NIGHT_BEFORE = 12 * 3600;  // a night's tries start this long before its main sleep (s)
+
+// The try that gives the altitude of the night that ended on date: the last fresh one with an
+// altitude from 12 hours before the main sleep started until it ended, usually the daily save
+// at 23:55 the evening before. null without a main sleep or such a try. tries: oldest first.
+function nightAltitude(tries, log, date, d) {
+  if (!tries.length || !(d.flags & DF.MAIN_SLEEP)) return null;
+  var from = (clockUtc(log, date, d.sleep_start, d.utc_offset_min) - NIGHT_BEFORE) * 1000;
+  var to = clockUtc(log, date, d.sleep_end, d.utc_offset_min) * 1000;
+  for (var i = tries.length - 1; i >= 0 && tries[i].t >= from; i--) {
+    var e = tries[i];
+    if (e.t <= to && e.fresh && e.alt !== null) return e;
+  }
+  return null;
+}
+
+// ------------------------------------------------------------ the files
 
 // The days to show and export: idx from the first day with any data on (D-88). A watch's first
 // launch reads back 100 days, and the days before its health data began come out empty; days
@@ -174,12 +250,13 @@ function dataDates(get, idx, minuteDates) {
   return [];
 }
 
-// dates: the days with a summary (idx), in order.
-function rows(get, dates) {
-  var out = [];
+// dates: the days with a summary (idx), in order; tries: altitudes(get), read here if not given.
+function rows(get, dates, tries) {
+  var out = [], log = checkLog(readJSON(get, 'z'));
+  if (!tries) tries = altitudes(get);
   for (var i = 0; i < dates.length; i++) {
     var d = readJSON(get, 'd:' + dates[i]);
-    if (d) out.push(dailyRow(dates[i], d));
+    if (d) out.push(dailyRow(dates[i], d, nightAltitude(tries, log, dates[i], d)));
   }
   return out;
 }
@@ -264,7 +341,7 @@ function info(now, meta, settingsValues) {
 //   part: { index, count, from, to }; info: { now, app_version, algo_version, watch, settings }.
 function archive(get, dates, minuteDates, part, info) {
   var sessions = [], sleep = {}, worn = {}, days = {}, starts = {};
-  var log = checkLog(readJSON(get, 'z'));
+  var log = checkLog(readJSON(get, 'z')), tries = altitudes(get);
   if (dates.length) {
     // Sessions are kept per start day, which can be the day before the first summary.
     for (var d = addDays(dates[0], -1); d <= dates[dates.length - 1]; d = addDays(d, 1)) {
@@ -298,20 +375,24 @@ function archive(get, dates, minuteDates, part, info) {
   }
   return {
     format: 'baseline-export',
-    schema_version: 2,
+    schema_version: 3,
     exported_at: isoLocal(info.now),
     app_version: info.app_version,
     algo_version: info.algo_version,
     watch: info.watch,
     settings: info.settings,
     part: { index: part.index, count: part.count, from: part.from, to: part.to },
-    daily: rows(get, dates),
+    daily: rows(get, dates, tries),
     sessions: sessions,
     sleep_bitmaps: sleep,
     worn_bitmaps: worn,
     bitmap_encoding: 'bit i = clock minute i after local midnight (00:00 to 23:59), least significant ' +
                      'bit first; a clock minute the day had twice or not at all is 0',
     utc_offsets: offsets,
+    altitudes: tries.map(function (e) {
+      return { time: isoUtc(Math.floor(e.t / 1000)), source: e.src, wait_ms: e.ms, altitude_m: e.alt,
+               position_acc_m: e.acc, fresh: e.fresh, error: e.err };
+    }),
     minutes: {
       encoding: 'jdv-minute-v1',
       record_bytes: 6,
@@ -328,4 +409,5 @@ module.exports = {
   hasMinutes: hasMinutes, fileName: fileName, isoLocal: isoLocal, localTime: localTime, addDays: addDays,
   info: info, dataDates: dataDates, dayIndex: dayIndex, dayStart: dayStart, dayMinutes: dayMinutes,
   blockMinutes: blockMinutes, checkLog: checkLog, MAX_BLOCKS: MAX_BLOCKS,
+  altMonth: altMonth, altTries: altTries, altitudes: altitudes, nightAltitude: nightAltitude, clockUtc: clockUtc,
 };

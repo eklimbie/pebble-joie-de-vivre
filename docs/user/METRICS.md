@@ -303,7 +303,7 @@ The resting HR page then shows, in place of its footer:
 
 > Higher than your baseline for 3 nights. This often happens with illness, alcohol, short sleep, stress or altitude.
 
-It is text only: no vibration, no colour, nothing on home. It goes away as soon as one of the last 3 nights is below that level or has no value. Trends only uses the same words, because they contain no measurement. Altitude is named because it raises resting HR and the watch can't detect it.
+It is text only: no vibration, no colour, nothing on home. It goes away as soon as one of the last 3 nights is below that level or has no value. Trends only uses the same words, because they contain no measurement. Altitude is named because it raises resting HR and the watch can't detect it. The phone can: with Record altitude on in the phone's settings, the export has each night's altitude next to its resting HR ([Export formats](EXPORT-FORMATS.md#summary-csv)).
 
 ### What the screens say
 
@@ -500,6 +500,8 @@ Every day at 23:55 the app opens by itself, saves the day's data on the watch, a
 **Why 23:55:** at midnight PebbleOS deletes the day's walks and the sleep that ended that morning. The app keeps a night only if it runs between your waking and midnight on that day. The daily save makes sure it does.
 
 **When the phone gets your data:** at the daily save when the phone is in reach, and every time you open the app. When the phone isn't there, the watch keeps the data and sends it the next time (minute data for up to 45 days: see [When a day or night has no value](#when-a-day-or-night-has-no-value)).
+
+**With Record altitude on** (in the phone's settings), the phone looks for its position before the data is sent, for up to 10 seconds. Each sync starts that much later, so the daily save can show "Saving today's data…" up to 10 seconds longer.
 
 ## When a day or night has no value
 

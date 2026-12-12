@@ -48,12 +48,12 @@ var STATES = {
 // The summaries alone are too big for the page: the summary only (D-85).
 STATES.toobig = Object.assign({}, STATES.settings, { archive: null, too_big: true });
 
-// The altitude test (§9.4) on, with a result of each kind.
-STATES.alt = Object.assign({}, STATES.settings, { alt: { on: true, late_ms: 10500, log: [
-  { t: NOW - 86400000 * 2, src: 'on', ms: 1240, alt: 2590, acc: 35, err: null },
-  { t: NOW - 86400000, src: 'launch', ms: 11020, alt: 2590, acc: 35, err: null },
-  { t: NOW - 3600000, src: 'launch', ms: 12000, alt: null, acc: null, err: 'no answer' },
-  { t: NOW - 60000, src: 'launch', ms: 640, alt: 0, acc: 65, err: null },
+// Record altitude (§9.4) on, with a try of each kind, newest first.
+STATES.alt = Object.assign({}, STATES.settings, { alt: { on: true, recent: [
+  { t: NOW - 60000, src: 'launch', ms: 3100, alt: null, acc: 1414, fresh: true, err: null },
+  { t: NOW - 3600000, src: 'launch', ms: 10000, alt: null, acc: null, fresh: false, err: 'no answer' },
+  { t: NOW - 86400000, src: 'launch', ms: 2, alt: 2590, acc: 35, fresh: false, err: null },
+  { t: NOW - 86400000 * 2, src: 'on', ms: 1240, alt: 2590, acc: 35, fresh: true, err: null },
 ] } });
 
 // The Pebble app's page API (2.0+, D-86) as a fake: ?api=plugin (plugin ready at once), late (ready
@@ -67,8 +67,8 @@ var FAKE_API = '(' + function () {
   window.Pebble = {
     sendMessage: function (target, msg) {
       calls.push({ target: target, msg: msg });
-      if (target === 'pkjs' && msg.type === 'alt_test') {  // Test now (§9.4)
-        return Promise.resolve({ entry: { t: Date.now(), src: 'test', ms: 1800, alt: 512, acc: 20, err: null } });
+      if (target === 'pkjs' && msg.type === 'alt_now') {  // Record now (§9.4)
+        return Promise.resolve({ entry: { t: Date.now(), src: 'now', ms: 1800, alt: 512, acc: 20, fresh: true, err: null } });
       }
       if (target === 'pkjs') return Promise.resolve({ ok: true });
       if (msg.type === 'status') return Promise.resolve({ folder: folder });
@@ -378,50 +378,44 @@ async function main() {
     a = await answer(8);
     eq(JSON.stringify(a.settings), JSON.stringify(DEFAULTS), 'restore: the defaults saved');
 
-    // 8. The altitude test (§9.4, D-116). Off and empty on a page without results.
+    // 8. Record altitude (§9.4, D-120). Off and empty on a page without tries.
     await open('settings');
-    eq(await js('document.getElementById("alt_test").checked'), false, 'alt: off by default');
-    eq(await shown('alt_del'), 'none', 'alt: nothing to delete');
-    // Without the app's API: no Test now; the switch goes in the answer only when it changed.
+    eq(await js('document.getElementById("alt_on").checked'), false, 'alt: off by default');
+    eq(await text('alt_log'), 'No altitudes yet.', 'alt: no tries yet');
+    // Without the app's API: no Record now; the switch goes in the answer only when it changed.
     await open('alt');
     await shot('page-alt.png');
-    eq(await shown('alt_now'), 'none', 'alt: no API, no Test now');
+    eq(await shown('alt_now'), 'none', 'alt: no API, no Record now');
     eq(await shown('alt_perm'), 'none', 'alt: no API, the permission comes on Save only');
     body = await js('document.getElementById("alt_log").innerText');
-    check(/0 m \(probably no altitude\) · position ±65 m · 0\.6 s/.test(body), 'alt: altitude 0 explained');
-    check(/No answer · 12 s/.test(body), 'alt: no answer');
-    check(/2590 m · position ±35 m · 11 s · at the time limit: probably an old position/.test(body), 'alt: late');
-    check(body.indexOf('0 m (probably') < body.indexOf('No answer'), 'alt: newest first');
+    check(/No altitude · position ±1414 m · 3\.1 s/.test(body), 'alt: no altitude');
+    check(/No answer · 10 s/.test(body), 'alt: no answer');
+    check(/2590 m · position ±35 m · not fresh: the Pebble app’s last known position/.test(body), 'alt: not fresh');
+    check(/Turned on\s+2590 m · position ±35 m · 1\.2 s/.test(body), 'alt: fresh');
+    check(body.indexOf('No altitude') < body.indexOf('No answer'), 'alt: newest first');
     await click('save');
     a = await answer(9);
     eq(Object.keys(a).sort().join(), 'settings,v', 'alt: unchanged, not in the answer');
     await open('alt');
-    await click('alt_test');
-    await click('alt_del');
-    eq(await text('alt_status'), 'Results deleted when you tap Save settings.', 'alt: delete waits for Save');
-    eq(await shown('alt_del'), 'none', 'alt: deleted, no button');
+    await click('alt_on');
     await click('save');
     a = await answer(10);
-    eq(a.alt_test, false, 'alt: turned off in the answer');
-    eq(a.alt_clear, true, 'alt: delete in the answer');
-    // With the app's API: Test now puts its result first; Delete results is done at once.
+    eq(a.alt_on, false, 'alt: turned off in the answer');
+    // With the app's API: Record now puts its try first.
     await open('alt', 'api=noplugin');
-    check(await shown('alt_now') !== 'none', 'alt: Test now shown');
-    check(await shown('alt_perm') !== 'none', 'alt: the permission also comes on Test now');
+    check(await shown('alt_now') !== 'none', 'alt: Record now shown');
+    check(await shown('alt_perm') !== 'none', 'alt: the permission also comes on Record now');
     await click('alt_now');
     await sleep(300);
-    eq(await text('alt_status'), 'Done: the first result below.', 'alt: Test now done');
-    check(/^\d+ \w{3} \d\d:\d\d · Test now512 m · position ±20 m · 1\.8 s$/.test(
-      await js('document.querySelector("#alt_log .al").textContent')), 'alt: Test now result first');
-    await shot('page-alt-test.png');
-    await click('alt_del');
-    await sleep(300);
-    eq(await text('alt_status'), 'Results deleted.', 'alt: deleted at once');
+    eq(await text('alt_status'), 'Done: the first try below.', 'alt: Record now done');
+    check(/^\d+ \w{3} \d\d:\d\d · Record now512 m · position ±20 m · 1\.8 s$/.test(
+      await js('document.querySelector("#alt_log .al").textContent')), 'alt: Record now try first');
+    await shot('page-alt-now.png');
     var altCalls = (await js('window.__calls')).filter(function (x) { return x.target === 'pkjs'; });
-    eq(altCalls.map(function (x) { return x.msg.type; }).join(), 'alt_test,alt_clear', 'alt: the phone script asked');
+    eq(altCalls.map(function (x) { return x.msg.type; }).join(), 'alt_now', 'alt: the phone script asked');
     await click('save');
     a = await answer(11);
-    eq(Object.keys(a).sort().join(), 'settings,v', 'alt: deleted at once, not again in the answer');
+    eq(Object.keys(a).sort().join(), 'settings,v', 'alt: nothing else in the answer');
     c.close();
     browser.close();
   } finally {

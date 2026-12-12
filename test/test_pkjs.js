@@ -18,12 +18,12 @@ var code = fs.readFileSync(path.join(__dirname, '../src/pkjs/index.js'), 'utf8')
 var MODULES = {
   './settings_page': fs.readFileSync(path.join(__dirname, '../src/pkjs/settings_page.js'), 'utf8'),
   './export': fs.readFileSync(path.join(__dirname, '../src/pkjs/export.js'), 'utf8'),
-  './alt_test': fs.readFileSync(path.join(__dirname, '../src/pkjs/alt_test.js'), 'utf8'),
+  './altitude': fs.readFileSync(path.join(__dirname, '../src/pkjs/altitude.js'), 'utf8'),
 };
 function load(name) {
   if (!MODULES[name]) throw new Error('no module ' + name);
   var mod = { exports: {} };
-  vm.runInNewContext(MODULES[name], { module: mod, exports: mod.exports });
+  vm.runInNewContext(MODULES[name], { module: mod, exports: mod.exports, require: load });
   return mod.exports;
 }
 var exporter = load('./export');
@@ -377,8 +377,9 @@ var last = lines[100].split(',');
 eq(last[0], '2026-12-08', 'CSV last day');
 eq(last[1], String(TODAY * 3), 'CSV steps');
 eq(last[9], '', 'CSV: no main sleep, no sleep start');
-eq(last[16], '', 'CSV: no SRI');
-eq(last[17], '60', 'CSV UTC offset');
+eq(last[exporter.COLUMNS.indexOf('sri_7d')], '', 'CSV: no SRI');
+eq(last[exporter.COLUMNS.indexOf('utc_offset_min')], '60', 'CSV UTC offset');
+eq(last[exporter.COLUMNS.indexOf('altitude_m')], '', 'CSV: no altitude');
 var AV = exporter.COLUMNS.indexOf('algo_version');
 eq(AV, exporter.COLUMNS.length - 1, 'CSV: algo_version is the last column');
 eq(last[AV], '1', 'CSV algorithm version');
@@ -395,7 +396,8 @@ eq(exporter.fileName('export', Date.UTC(2026, 11, 9, 12), 2), 'baseline-export-2
 
 var arc = JSON.parse(embedded(html, 'archive_data'));
 eq(arc.format, 'baseline-export', 'archive format');
-eq(arc.schema_version, 2, 'archive schema 2: days as lived');
+eq(arc.schema_version, 3, 'archive schema 3: days as lived, altitudes');
+eq(JSON.stringify(arc.altitudes), '[]', 'archive: no altitude tries');
 eq(arc.utc_offsets.length, 3, 'archive: the offset log');
 eq(JSON.stringify(arc.utc_offsets[1]), JSON.stringify({ from: '2026-11-08T01:00:00Z', utc_offset_min: 120, exact: true }), 'archive: an offset change');
 eq(arc.minutes.starts['2026-12-08'], '2026-12-07T23:00:00Z', 'archive: the day starts at local midnight');
@@ -672,124 +674,266 @@ var exportAfter = JSON.parse(pn.data.export);
 eq(exportAfter.done, exportBefore ? JSON.parse(exportBefore).done : 0, 'F-35: archive cursor unchanged');
 eq(exportAfter.next, exportBefore ? JSON.parse(exportBefore).next : null, 'F-35: next unchanged');
 
-// ------------------------------------------------------------ the altitude test (§9.4, D-116)
+// ------------------------------------------------------------ Record altitude (§9.4, D-120)
 
-var altMod = load('./alt_test');
-// A fake navigator.geolocation: answer(ok, fail) runs when a position is asked for (none: no answer).
-function fakeGeo(answer) {
-  var g = { calls: [], late: [] };
-  g.getCurrentPosition = function (ok, fail, o) {
+var altMod = load('./altitude');
+// A fake navigator.geolocation: onWatch(ok, fail) runs when a position is watched (none: no
+// answer); g.ok and g.fail answer later.
+function fakeGeo(onWatch) {
+  var g = { calls: [], cleared: [], ok: null, fail: null };
+  g.watchPosition = function (ok, fail, o) {
     g.calls.push(o);
-    g.late.push(ok);
-    if (answer) answer(ok, fail);
+    g.ok = ok;
+    g.fail = fail;
+    if (onWatch) onWatch(ok, fail);
+    return 7;
   };
+  g.clearWatch = function (id) { g.cleared.push(id); };
   return g;
 }
-function altStore(on, log) { return { alt: JSON.stringify({ on: on, log: log || [] }) }; }
-function altLog(ph) { return JSON.parse(ph.data.alt).log; }
+function pos(alt, acc) { return { coords: { latitude: 46.80123, longitude: 9.83456, altitude: alt, accuracy: acc } }; }
+function altOn() { return { alt: JSON.stringify({ on: true, months: [] }) }; }
+function tries(ph) { return exporter.altitudes(function (k) { return ph.data[k] === undefined ? null : ph.data[k]; }); }
 function hellos(ph) { return ph.sent.filter(function (m) { return m.Cmd === 1; }).length; }
-var POS = { coords: { latitude: 46.80123, longitude: 9.83456, altitude: 2590.4, accuracy: 35.2 } };
 
 // Off (the default): no position, HELLO at once.
-var g0 = fakeGeo(function (ok) { ok(POS); });
+var g0 = fakeGeo(function (ok) { ok(pos(2590.4, 35.2)); });
 var a0 = phone(0, {}, { geo: g0 });
 eq(g0.calls.length, 0, 'alt off: no position asked for');
 eq(hellos(a0), 1, 'alt off: HELLO');
 eq(a0.data.alt, undefined, 'alt off: nothing stored');
 
-// On: the position first, then HELLO; only the altitude and the accuracy are kept.
+// On: the Pebble app's kept position comes at once and is set aside; a fresh one within 50 m
+// ends the try; then HELLO. Only the altitude and the accuracy are kept.
 var a1, helloFirst = null;
-var g1 = fakeGeo(function (ok) { helloFirst = hellos(a1) > 0; ok(POS); });
-a1 = phone(0, altStore(true), { geo: g1, onCreate: function (ph) { a1 = ph; } });
+var g1 = fakeGeo(function (ok) { helloFirst = hellos(a1) > 0; ok(pos(128, 6)); ok(pos(2590.4, 35.2)); });
+a1 = phone(0, altOn(), { geo: g1, onCreate: function (ph) { a1 = ph; } });
 eq(helloFirst, false, 'alt on: no HELLO before the position');
 eq(hellos(a1), 1, 'alt on: HELLO after it');
-eq(g1.calls.length, 1, 'alt on: one position');
-eq(JSON.stringify(g1.calls[0]), '{"timeout":11000,"maximumAge":0,"enableHighAccuracy":true}', 'alt on: options');
-var e1 = altLog(a1)[0];
-eq(JSON.stringify([e1.src, e1.alt, e1.acc, e1.err]), '["launch",2590,35,null]', 'alt on: the result kept');
-check(typeof e1.t === 'number' && e1.ms >= 0, 'alt on: time and wait kept');
-check(!/46\.8|9\.83|latitude|longitude/.test(a1.data.alt), 'alt on: no coordinates stored');
-check(!a1.logs.some(function (s) { return /2590/.test(s); }), 'alt on: no altitude in the log');
-// The size of 'alt' counts in the space used.
-check(JSON.parse(a1.data.meta).chars_stored >= 'alt'.length + a1.data.alt.length, 'alt on: counted in space used');
+eq(g1.calls.length, 1, 'alt on: one watch');
+eq(JSON.stringify(g1.calls[0]), '{"enableHighAccuracy":true,"maximumAge":0,"timeout":10000}', 'alt on: options');
+eq(JSON.stringify(g1.cleared), '[7]', 'alt on: the watch stopped');
+var t1 = tries(a1);
+eq(t1.length, 1, 'alt on: one try');
+eq(JSON.stringify([t1[0].src, t1[0].alt, t1[0].acc, t1[0].fresh, t1[0].err]), '["launch",2590,35,true,null]',
+   'alt on: the fresh position kept, not the cached one');
+var m1 = exporter.altMonth(t1[0].t);
+check(typeof a1.data['a:' + m1] === 'string', 'alt on: kept under its month');
+eq(JSON.stringify(JSON.parse(a1.data.alt)), JSON.stringify({ on: true, months: [m1] }), 'alt on: the month listed');
+check(!/46\.8|9\.83|latitude|longitude/.test(a1.data['a:' + m1]), 'alt on: no coordinates stored');
+check(!a1.logs.some(function (l) { return /2590/.test(l); }), 'alt on: no altitude in the log');
+check(a1.logs.some(function (l) { return /altitude: a fresh position after/.test(l); }), 'alt on: logged');
+check(JSON.parse(a1.data.meta).chars_stored >= 'alt'.length + a1.data.alt.length + 7 + a1.data['a:' + m1].length,
+      'alt on: counted in the space used');
 
-// An error: kept as one; HELLO goes on.
-var g2 = fakeGeo(function (ok, fail) { fail({ code: 1, message: 'Location permission not granted' }); });
-var a2 = phone(0, altStore(true), { geo: g2 });
-eq(altLog(a2)[0].err, 'Location permission not granted', 'alt error: kept');
-eq(hellos(a2), 1, 'alt error: HELLO');
+// Only the kept position: the try waits its 10 s for a fresh one, then keeps it as not fresh.
+var g2 = fakeGeo(function (ok) { ok(pos(128, 6)); });
+var a2, hello2 = null;
+a2 = phone(0, altOn(), { geo: g2, onCreate: function (ph) {
+  a2 = ph;
+  var orig = ph.flush;
+  ph.flush = function () { hello2 = hellos(ph); orig(); };  // HELLO waits for the deadline
+} });
+eq(hello2, 0, 'alt cached only: no HELLO before the time is up');
+eq(hellos(a2), 1, 'alt cached only: HELLO then');
+eq(JSON.stringify([tries(a2)[0].alt, tries(a2)[0].fresh]), '[128,false]', 'alt cached only: kept, not fresh');
+check(a2.logs.some(function (l) { return /no fresh position in 10000 ms/.test(l); }), 'alt cached only: logged');
 
-// No answer: at the cap the script goes on; a late answer adds nothing.
-var g3 = fakeGeo(null);
-var a3 = phone(0, altStore(true), { geo: g3 });
-eq(altLog(a3).length, 1, 'alt no answer: one result');
-eq(altLog(a3)[0].err, 'no answer', 'alt no answer: said');
-eq(hellos(a3), 1, 'alt no answer: HELLO');
-g3.late[0](POS);
-eq(altLog(a3).length, 1, 'alt late answer: ignored');
-eq(hellos(a3), 1, 'alt late answer: no second HELLO');
+// A permission error ends the try at once; HELLO goes on.
+var g3 = fakeGeo(function (ok, fail) { fail({ code: 1, message: 'Location permission not granted' }); });
+var a3 = phone(0, altOn(), { geo: g3, onCreate: function (ph) {
+  var orig = ph.flush;
+  ph.flush = function () { hello2 = hellos(ph); orig(); };
+} });
+eq(hello2, 1, 'alt permission error: HELLO at once');
+eq(tries(a3)[0].err, 'Location permission not granted', 'alt permission error: kept');
+
+// No answer: at 10 s the script goes on; an answer after that adds nothing.
+var g4 = fakeGeo(null);
+var a4 = phone(0, altOn(), { geo: g4 });
+eq(tries(a4).length, 1, 'alt no answer: one try');
+eq(JSON.stringify([tries(a4)[0].err, tries(a4)[0].fresh]), '["no answer",false]', 'alt no answer: said');
+eq(hellos(a4), 1, 'alt no answer: HELLO');
+eq(JSON.stringify(g4.cleared), '[7]', 'alt no answer: the watch stopped');
+g4.ok(pos(500, 5));
+eq(tries(a4).length, 1, 'alt late answer: ignored');
+eq(hellos(a4), 1, 'alt late answer: no second HELLO');
 
 // No geolocation in this phone app: said, and HELLO goes on.
-var a4 = phone(0, altStore(true));
-eq(altLog(a4)[0].err, 'no geolocation', 'alt without geolocation: said');
-eq(hellos(a4), 1, 'alt without geolocation: HELLO');
+var a5 = phone(0, altOn());
+eq(tries(a5)[0].err, 'no geolocation', 'alt without geolocation: said');
+eq(hellos(a5), 1, 'alt without geolocation: HELLO');
 
-// No altitude in the position (the Pebble app passes 0), and an answer at the time limit.
-var old = [];
-for (var ai = 0; ai < altMod.KEEP; ai++) {
-  old.push({ t: 1765400000000 + ai, src: 'launch', ms: 900, alt: 500 + ai, acc: 20, err: null });
+// The try itself, with a clock: which answer counts as fresh, and which fresh one is kept.
+function altRig(geo, raw, data) {
+  var rig = { data: data || {}, clock: Date.UTC(2026, 11, 12, 22, 55), timers: [], done: [] };
+  rig.a = altMod.create(raw === undefined ? null : raw,
+                        function (k) { return rig.data[k] === undefined ? null : rig.data[k]; },
+                        function (k, v) { rig.data[k] = JSON.stringify(v); }, geo,
+                        function (fn) { rig.timers.push(fn); }, function () { return rig.clock; });
+  rig.take = function (src) { rig.a.take(src || 'launch', function (e) { rig.done.push(e); }); };
+  rig.at = function (ms) { rig.clock = Date.UTC(2026, 11, 12, 22, 55) + ms; };
+  rig.timeUp = function () { while (rig.timers.length) rig.timers.shift()(); };
+  return rig;
 }
-old[0].alt = 12345;
-old[altMod.KEEP - 1] = { t: 1765500000000, src: 'launch', ms: altMod.LATE_MS + 10, alt: 444, acc: 65, err: null };
-var g5 = fakeGeo(function (ok) { ok({ coords: { latitude: 1, longitude: 2, altitude: 0, accuracy: 65 } }); });
-var a5 = phone(0, altStore(true, old), { geo: g5 });
-var l5 = altLog(a5);
-eq(l5.length, altMod.KEEP, 'alt log: capped');
-check(l5[0].alt !== 12345, 'alt log: the oldest dropped');
-eq(l5[l5.length - 1].alt, 0, 'alt: altitude 0 kept as 0');
-var h5 = page(a5);
-check(/Altitude test \(prototype\)/.test(h5), 'page: altitude section');
-check(/id="alt_test" checked/.test(h5), 'page: the switch is on');
-check(/0 m \(probably no altitude\) · position ±65 m/.test(h5), 'page: altitude 0 explained');
-check(/444 m · position ±65 m · 10\.5 s · at the time limit: probably an old position/.test(h5),
-      'page: an answer at the time limit flagged');
-check(h5.indexOf('0 m (probably no altitude)') < h5.indexOf('444 m'), 'page: newest first');
+var gr = fakeGeo(), r1 = altRig(gr, { on: true });
+r1.take();
+r1.at(900);
+gr.ok(pos(130, 65));  // the first answer, but too late to be the kept one: fresh
+eq(r1.done.length, 0, 'try: a fresh position over 50 m does not end it');
+r1.at(1500);
+gr.ok(pos(0, 20));    // exactly 0: no altitude
+r1.at(2200);
+gr.ok(pos(131.6, 90));
+eq(r1.done.length, 0, 'try: still waiting');
+r1.timeUp();
+eq(JSON.stringify(r1.done[0]), JSON.stringify({ t: Date.UTC(2026, 11, 12, 22, 55), src: 'launch', ms: 900, alt: 130,
+   acc: 65, fresh: true, err: null }), 'try: the most accurate fresh position with an altitude');
+gr.ok(pos(140, 3));
+eq(r1.done.length, 1, 'try: nothing after the end');
+var gq = fakeGeo(), r2 = altRig(gq, { on: true });
+r2.take('now');
+r2.at(100);
+gq.fail({ message: 'Location error: kCLErrorDomain error 0' });  // the kept answer can be an error
+eq(r2.done.length, 0, 'try: another error does not end it');
+r2.at(400);
+gq.ok(pos(12, 48));
+eq(JSON.stringify([r2.done.length, r2.done[0].alt, r2.done[0].fresh, r2.done[0].err]), '[1,12,true,null]',
+   'try: a position after an error is fresh; within 50 m it ends the try');
+var r3 = altRig(fakeGeo(), { on: true });
+r3.take();
+r3.at(10000);
+r3.timeUp();
+eq(JSON.stringify([r3.done[0].ms, r3.done[0].err]), '[10000,"no answer"]', 'try: no answer, the wait');
+var gx = { watchPosition: function () { throw new Error('not here'); }, clearWatch: function () {} };
+var r4 = altRig(gx, { on: true });
+r4.take();
+eq(r4.done[0].err, 'not here', 'try: watchPosition throws');
+eq(altMod.describe({ err: 'no answer', ms: 10000 }), 'no answer after 10000 ms', 'log line: error');
 
-// Damaged state: off, no results.
-var a6 = phone(0, { alt: '{"on":"yes","log":[{"t":"x"}]}' }, { geo: fakeGeo(function (ok) { ok(POS); }) });
-eq(hellos(a6), 1, 'alt damaged: off, HELLO at once');
-var h6 = page(a6);
-check(/id="alt_test">/.test(h6) && /No results yet/.test(h6), 'page: damaged state shows off, no results');
-check(/Delete results/.test(h6) && /id="alt_del" style="display:none"/.test(h6), 'page: no results, no delete');
+// Months: a try in each of two months, kept apart and read back in order; the page's ten newest.
+var r5 = altRig(fakeGeo(function (ok) { ok(pos(1, 1)); }), { on: true });
+r5.clock = Date.UTC(2026, 10, 30, 23, 30);
+for (var ri = 0; ri < 12; ri++) {
+  r5.a.take('launch', function () {});
+  r5.timeUp();
+  r5.clock = Date.UTC(2026, 11, 1, 0, 30) + ri * 3600000;
+}
+eq(JSON.parse(r5.data.alt).months.join(), '2026-11,2026-12', 'months: both listed');
+eq(JSON.parse(r5.data['a:2026-11']).length, 1, 'months: the first under November');
+eq(exporter.altitudes(function (k) { return r5.data[k] || null; }).length, 12, 'months: all read back');
+var rec = r5.a.page().recent;
+eq(rec.length, altMod.RECENT, 'page: the ten newest');
+check(rec[0].t > rec[1].t && rec[9].t === Date.UTC(2026, 11, 1, 1, 30), 'page: newest first, across months');
 
-// The page turns it on (a position right away), deletes the results, and turns it off.
-var g7 = fakeGeo(function (ok) { ok(POS); });
-var a7 = phone(0, {}, { geo: g7 });
-var cur7 = JSON.parse(a7.data.settings || JSON.stringify({ values: settingsDefaults() })).values;
-function settingsDefaults() { return load('./settings_page').DEFAULTS; }
-answer(a7, { v: 2, settings: cur7, alt_test: true });
-eq(JSON.parse(a7.data.alt).on, true, 'page: turned on');
-eq(altLog(a7)[0].src, 'on', 'page: a position when turned on');
-answer(a7, { v: 2, settings: cur7, alt_clear: true });
-eq(altLog(a7).length, 0, 'page: results deleted');
-eq(JSON.parse(a7.data.alt).on, true, 'page: deleting keeps it on');
-answer(a7, { v: 2, settings: cur7, alt_test: false });
-eq(JSON.parse(a7.data.alt).on, false, 'page: turned off');
-eq(g7.calls.length, 1, 'page: no position when turned off');
+// The altitude test's tries (key "alt" with a log) are dropped; the switch stays as it was.
+var r6 = altRig(fakeGeo(), { on: true, log: [{ t: 1, src: 'test', ms: 5, alt: 100, acc: 5, err: null }] });
+eq(r6.data.alt, '{"on":true,"months":[]}', 'the test\'s tries dropped, still on');
+var a6 = phone(0, { alt: '{"on":true,"log":[{"t":1765400000000,"src":"launch","ms":900,"alt":500,"acc":20,"err":null}]}' },
+               { geo: fakeGeo(function (ok) { ok(pos(1, 1)); ok(pos(2, 2)); }) });
+eq(JSON.parse(a6.data.alt).log, undefined, 'the test\'s tries dropped on the phone');
+eq(tries(a6).length, 1, 'only the new try');
+// Damaged: off.
+var a7 = phone(0, { alt: '{"on":"yes","months":5}' }, { geo: fakeGeo(function (ok) { ok(pos(1, 1)); }) });
+eq(hellos(a7), 1, 'alt damaged: off, HELLO at once');
+eq(tries(a7).length, 0, 'alt damaged: no try');
 
-// Test now and Delete results through the page's messages (Pebble app 2.0+).
-var replyT = null, replyD = null;
-a7.emit('configmessage', { data: JSON.stringify({ type: 'alt_test' }), respond: function (r) { replyT = r; } });
-check(replyT && replyT.entry && replyT.entry.src === 'test' && replyT.entry.alt === 2590, 'Test now: answered');
-eq(altLog(a7).length, 1, 'Test now: kept, also when off');
-a7.emit('configmessage', { data: { type: 'alt_clear' }, respond: function (r) { replyD = r; } });
-eq(JSON.stringify(replyD), '{"ok":true}', 'Delete results: answered');
-eq(altLog(a7).length, 0, 'Delete results: done');
+// The page: the section, the switch, the tries newest first, each kind said.
+var a8data = altOn(), a8t = Date.UTC(2026, 11, 12, 21, 0), a8m = exporter.altMonth(a8t);
+a8data['a:' + a8m] = JSON.stringify([
+  { t: a8t, src: 'on', ms: 1240, alt: 2590, acc: 35, fresh: true, err: null },
+  { t: a8t + 60000, src: 'launch', ms: 2, alt: 444, acc: 65, fresh: false, err: null },
+  { t: a8t + 120000, src: 'now', ms: 10000, alt: null, acc: null, fresh: false, err: 'no answer' },
+  { t: a8t + 180000, src: 'launch', ms: 3100, alt: null, acc: 1414, fresh: true, err: null },
+  { t: a8t + 240000, src: 'launch', ms: 3, alt: 1, acc: 1, fresh: 'yes', err: null },  // not well formed
+]);
+a8data.alt = JSON.stringify({ on: true, months: [a8m] });
+var a8 = phone(0, a8data, { geo: fakeGeo(function (ok) { ok(pos(1, 1)); ok(pos(2, 2)); }) });
+var h8 = page(a8);
+check(/<p class="lb">Altitude<\/p>/.test(h8), 'page: altitude section');
+check(/id="alt_on" checked/.test(h8), 'page: the switch is on');
+check(/2590 m · position ±35 m · 1\.2 s/.test(h8), 'page: a fresh try');
+check(/444 m · position ±65 m · not fresh: the Pebble app’s last known position/.test(h8), 'page: a try not fresh');
+check(/No answer · 10 s/.test(h8), 'page: no answer');
+check(/No altitude · position ±1414 m · 3\.1 s/.test(h8), 'page: no altitude');
+check(h8.indexOf('No altitude') < h8.indexOf('No answer') && h8.indexOf('No answer') < h8.indexOf('444 m'),
+      'page: newest first');
+check(h8.indexOf('Record now') > 0 && !/Delete results|Test now|prototype\)/.test(h8), 'page: Record now, nothing of the test');
+eq(tries(a8).length, 5, 'page: the try at this launch added, the one not well formed left out');
+
+// The page turns it on (a try right away) and off; Record now through the page's message.
+var g9 = fakeGeo(function (ok) { ok(pos(1, 1)); ok(pos(2590.4, 35.2)); });
+var a9 = phone(0, {}, { geo: g9 });
+var cur9 = load('./settings_page').DEFAULTS;
+answer(a9, { v: 2, settings: cur9, alt_on: true });
+eq(JSON.parse(a9.data.alt).on, true, 'page: turned on');
+eq(tries(a9)[0].src, 'on', 'page: a try when turned on');
+answer(a9, { v: 2, settings: cur9, alt_on: false });
+eq(JSON.parse(a9.data.alt).on, false, 'page: turned off');
+eq(g9.calls.length, 1, 'page: no try when turned off');
+answer(a9, { v: 2, settings: cur9, alt_test: true, alt_clear: true });
+eq(JSON.parse(a9.data.alt).on, false, 'page: the test\'s fields mean nothing');
+eq(tries(a9).length, 1, 'page: nothing deleted');
+var reply9 = null;
+a9.emit('configmessage', { data: JSON.stringify({ type: 'alt_now' }), respond: function (r) { reply9 = r; } });
+check(reply9 && reply9.entry && reply9.entry.src === 'now' && reply9.entry.alt === 2590, 'Record now: answered');
+eq(tries(a9).length, 2, 'Record now: kept, also when off');
 
 // The page escapes an error message.
 var pageMod = load('./settings_page');
-check(/Error: &lt;b&gt;x&lt;\/b&gt;/.test(pageMod.altRow({ t: 0, src: 'test', ms: 5, alt: null, acc: null, err: '<b>x</b>' }, 10500)),
-      'page: error text escaped');
+check(/Error: &lt;b&gt;x&lt;\/b&gt;/.test(pageMod.altRow({ t: 0, src: 'now', ms: 5, alt: null, acc: null, fresh: false,
+                                                           err: '<b>x</b>' })), 'page: error text escaped');
+
+// The export: each night's altitude, from the last fresh try with one from 12 hours before the
+// main sleep started until it ended; every try in the archive. UTC+1, +2 from 28 March 2027.
+var DST = Date.UTC(2027, 2, 28, 1) / 1000;
+var night = { z: JSON.stringify([[1700000000, 60, 0], [DST, 120, 1]]) };
+function nightDay(date, sleep) {
+  night['d:' + date] = JSON.stringify({ day: exporter.dayIndex(date), algo: 2, flags: sleep ? 7 : 1, steps: 5000,
+    worn_min: 900, zone_low: 0, zone_high: 0, still_min: 300, long_still_spells: 1, utc_offset_min: 60,
+    longest_still_min: 70, sleep_start: -60, sleep_end: 420, time_in_bed_min: 480, est_sleep_min: 450, rhr_bpm: 52,
+    rhr_samples: 40, sri_7d: null, nap_min: 0 });
+}
+function at(y, mo, d, h, mi) { return Date.UTC(y, mo - 1, d, h, mi); }
+function nt(t, alt, acc, fresh) { return { t: t, src: 'launch', ms: 800, alt: alt, acc: acc, fresh: fresh, err: null }; }
+['2026-12-01', '2026-12-10', '2026-12-11', '2027-03-28'].forEach(function (d) { nightDay(d, true); });
+nightDay('2026-12-12', false);
+night['a:2026-11'] = JSON.stringify([nt(at(2026, 11, 30, 22, 55), 7, 9, true)]);
+night['a:2026-12'] = JSON.stringify([
+  nt(at(2026, 12, 9, 9, 59), 300, 5, true),     // before the window of the night to 10 Dec
+  nt(at(2026, 12, 9, 10, 0), 100, 5, true),     // its first moment: then later ones
+  nt(at(2026, 12, 9, 22, 55), 2590, 12, true),  // the daily save: the night's altitude
+  nt(at(2026, 12, 10, 3, 0), 999, 5, false),    // not fresh
+  nt(at(2026, 12, 10, 6, 1), 130, 5, true),     // after the sleep ended (07:00 local)
+  nt(at(2026, 12, 10, 22, 55), 555, 5, false),  // the night to 11 Dec: not fresh,
+  nt(at(2026, 12, 10, 23, 30), null, 40, true), // fresh, without an altitude
+  nt(at(2026, 12, 11, 22, 55), 40, 5, true),    // the night to 12 Dec: no main sleep
+]);
+night['a:2027-03'] = JSON.stringify([nt(at(2027, 3, 28, 4, 59), 800, 5, true), nt(at(2027, 3, 28, 5, 1), 801, 5, true)]);
+night.alt = JSON.stringify({ on: true, months: ['2026-11', '2026-12', '2027-03', '2026-12'] });
+function nget(k) { return night[k] === undefined ? null : night[k]; }
+var ndates = ['2026-12-01', '2026-12-10', '2026-12-11', '2026-12-12', '2027-03-28'];
+var ncsv = exporter.csv(nget, ndates).split('\r\n');
+var AM = exporter.COLUMNS.indexOf('altitude_m');
+eq(exporter.COLUMNS.slice(AM - 2, AM + 3).join(), 'resting_hr_bpm,rhr_samples,altitude_m,position_acc_m,sri_7d',
+   'CSV: the altitude next to resting HR');
+eq(ncsv[0].split(',').slice(AM, AM + 2).join(), 'altitude_m,position_acc_m', 'CSV header: the altitude');
+eq(ncsv[1].split(',').slice(AM, AM + 2).join(), '7,9', 'night: the try before it, in the month before');
+eq(ncsv[2].split(',').slice(AM, AM + 2).join(), '2590,12', 'night: the last fresh try before the sleep ended');
+eq(ncsv[3].split(',').slice(AM, AM + 2).join(), ',', 'night: no fresh try with an altitude');
+eq(ncsv[4].split(',').slice(AM, AM + 2).join(), ',', 'night: no main sleep');
+eq(ncsv[5].split(',').slice(AM, AM + 2).join(), '800,5', 'night: the sleep ended at 07:00 summer time, 05:00 UTC');
+eq(exporter.clockUtc(JSON.parse(night.z), '2027-03-28', -60, 60), Date.UTC(2027, 2, 27, 22) / 1000,
+   'clock time before a DST change');
+eq(exporter.clockUtc(null, '2026-12-10', 420, 60), Date.UTC(2026, 11, 10, 6) / 1000, 'clock time without a log');
+var narc = exporter.archive(nget, ndates, [], { index: 1, count: 1, from: null, to: null }, exporter.info(0, {}, null));
+eq(narc.altitudes.length, 11, 'archive: every try once, a month listed twice read once');
+eq(JSON.stringify(narc.altitudes[0]), JSON.stringify({ time: '2026-11-30T22:55:00Z', source: 'launch', wait_ms: 800,
+   altitude_m: 7, position_acc_m: 9, fresh: true, error: null }), 'archive: a try');
+eq(narc.altitudes[8].fresh, true, 'archive: in time order');
+eq(narc.daily[1].altitude_m, 2590, 'archive daily: the night\'s altitude');
+fs.writeFileSync(path.join(__dirname, 'build', 'export-altitude.json'), JSON.stringify(narc));  // test_decode.py
+fs.writeFileSync(path.join(__dirname, 'build', 'summary-altitude.csv'), exporter.csv(nget, ndates));
 
 // ------------------------------------------------------------ the plugin (D-86)
 
@@ -879,6 +1023,14 @@ async function pluginTests() {
   eq(dirE.files['baseline-summary-20261210.csv'].split('\r\n')[1].split(',')[0], idxAll[50],
      'plugin: CSV from the first day with data');
   eq(JSON.parse(dirE.files['baseline-export-20261210.json']).daily.length, 50, 'plugin: archive daily from there');
+  // And the altitudes.
+  var dirA = fakeDir(), dataA = JSON.parse(JSON.stringify(night));
+  var plA = runPlugin(dataA, { F3: dirA });
+  dataA.idx = JSON.stringify(ndates);
+  await plA.call({ type: 'folder', id: 'F3', name: 'x' });
+  await plA.call({ type: 'export', now: now });
+  eq(JSON.parse(dirA.files['baseline-export-20261210.json']).altitudes.length, 11, 'plugin: the altitude tries');
+  eq(dirA.files['baseline-summary-20261210.csv'], exporter.csv(nget, ndates), 'plugin: the nights\' altitudes');
 }
 
 pluginTests().then(function () {

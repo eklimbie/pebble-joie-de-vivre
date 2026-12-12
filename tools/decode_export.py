@@ -15,7 +15,8 @@ Several parts of one archive can be given at once; their minute days are merged.
 Schema 2 has days as lived (DESIGN.md §9.3, D-111): a day starts at
 minutes.starts[date] and has 1,380 to 2,048 minutes; utc_offsets says which
 UTC offset the clock had when. Schema 1 has days of 1,440 minutes from local
-midnight and no UTC times.
+midnight and no UTC times. Schema 3 adds the altitude (§9.4, D-120): each
+night's in the daily summaries, and every try in altitudes.
 """
 import argparse
 import base64
@@ -31,7 +32,7 @@ MAX_DAY_MIN = 2048
 FLAG_INVALID = 0x01
 FLAG_LIGHT_MASK = 0x0E
 FLAG_MISSING = 0x10
-SCHEMAS = (1, 2)
+SCHEMAS = (1, 2, 3)
 UTC = datetime.timezone.utc
 
 MINUTE_COLUMNS = ['date', 'minute', 'utc', 'time', 'steps', 'vmc', 'hr_bpm', 'orientation', 'invalid',
@@ -42,7 +43,7 @@ def load(path):
     with open(path, encoding='utf-8') as f:
         archive = json.load(f)
     if archive.get('format') != 'baseline-export' or archive.get('schema_version') not in SCHEMAS:
-        raise SystemExit('%s: not a Baseline archive (schema 1 or 2)' % path)
+        raise SystemExit('%s: not a Baseline archive (schema 1, 2 or 3)' % path)
     if archive['minutes'].get('encoding') != 'jdv-minute-v1':
         raise SystemExit('%s: unknown minute encoding %r' % (path, archive['minutes'].get('encoding')))
     return archive
@@ -170,6 +171,11 @@ def describe(archive, out=None):
     print('sessions: %d; sleep bitmaps: %d; worn bitmaps: %d' % (
         len(archive.get('sessions', [])), len(archive.get('sleep_bitmaps', {})),
         len(archive.get('worn_bitmaps', {}))), file=out)
+    if 'altitudes' in archive:
+        tries = archive['altitudes']
+        print('altitude tries: %d, %d of them fresh; nights with an altitude: %d' % (
+            len(tries), sum(1 for t in tries if t.get('fresh')),
+            sum(1 for d in daily if d.get('altitude_m') is not None)), file=out)
     if days:
         print('minute data: %d days, %s to %s; %d minutes recorded, %d missing' % (
             len(days), days[0], days[-1], present, missing), file=out)

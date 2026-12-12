@@ -2,14 +2,14 @@
 
 This document describes, field by field, the files Baseline exports from the phone: the **summary CSV** and the **full archive JSON**. It also covers the CSVs that `tools/decode_export.py` makes from the archive. It is written for someone who has the files and wants to read them in a spreadsheet or in code.
 
-How the export is made and saved (the settings page, the folder, parts, the cursor) is in DESIGN.md §9.3. What each metric means is in §4. This document covers archive `schema_version` 2 with minute encoding `jdv-minute-v1`, as `src/pkjs/export.js` writes them. Schema 1 (app 0.2) differs in three ways: it has no `utc_offsets` and no `minutes.starts`, and every day has 1,440 minutes from local midnight. The decoder reads both.
+How the export is made and saved (the settings page, the folder, parts, the cursor) is in DESIGN.md §9.3. What each metric means is in §4. This document covers archive `schema_version` 3 with minute encoding `jdv-minute-v1`, as `src/pkjs/export.js` writes them. Schema 2 (app 0.3 and 0.4) is the same without the altitude: it has no `altitudes`, and no `altitude_m` or `position_acc_m` in the daily rows. Schema 1 (app 0.2) has no altitude either, and differs in three more ways: it has no `utc_offsets` and no `minutes.starts`, and every day has 1,440 minutes from local midnight. The decoder reads all three.
 
 ## The files
 
 | File | Holds | Read it with |
 | --- | --- | --- |
 | `baseline-summary-YYYYMMDD.csv` | One row per day: the daily summary | A spreadsheet |
-| `baseline-export-YYYYMMDD.json` | Everything the phone has: the same daily rows, the activity sessions, the sleep and worn bitmaps, and every minute record | `tools/decode_export.py`, or your own code |
+| `baseline-export-YYYYMMDD.json` | Everything the phone has: the same daily rows, the activity sessions, the sleep and worn bitmaps, every minute record, and every altitude try | `tools/decode_export.py`, or your own code |
 | `baseline-export-YYYYMMDD-partN.json` | One part of an archive, made only when the archive is copied from the settings page without the plugin ([Parts](#parts)) | The same; give the decoder every part at once |
 
 `YYYYMMDD` is the phone's local date at export. Saving again on the same day replaces the files of that name in the folder.
@@ -28,9 +28,9 @@ How the export is made and saved (the settings page, the folder, parts, the curs
 UTF-8 (in practice plain ASCII), comma-separated, with a header row and CRLF line breaks. No value contains a comma, so there are no quotes.
 
 ```text
-date,steps,worn_hours,zone_low,zone_high,in_zone,long_still_spells,longest_still_min,still_min,sleep_start,sleep_end,time_in_bed_min,estimated_sleep_min,nap_min,resting_hr_bpm,rhr_samples,sri_7d,utc_offset_min,flags,algo_version
-2026-12-07,8214,22.75,7300,8300,1,2,94,412,2026-12-06T22:41,2026-12-07T07:12,511,463,0,54,47,81,60,15,2
-2026-12-08,1840,10.12,7300,8300,0,0,0,38,2026-12-07T23:05,2026-12-08T06:48,463,431,0,55,41,79,60,46,2
+date,steps,worn_hours,zone_low,zone_high,in_zone,long_still_spells,longest_still_min,still_min,sleep_start,sleep_end,time_in_bed_min,estimated_sleep_min,nap_min,resting_hr_bpm,rhr_samples,altitude_m,position_acc_m,sri_7d,utc_offset_min,flags,algo_version
+2026-12-07,8214,22.75,7300,8300,1,2,94,412,2026-12-06T22:41,2026-12-07T07:12,511,463,0,54,47,128,6,81,60,15,2
+2026-12-08,1840,10.12,7300,8300,0,0,0,38,2026-12-07T23:05,2026-12-08T06:48,463,431,0,55,41,,,79,60,46,2
 ```
 
 | Column | Value | Empty when | Meaning |
@@ -49,6 +49,8 @@ date,steps,worn_hours,zone_low,zone_high,in_zone,long_still_spells,longest_still
 | `nap_min` | minutes, at most 255 | never | Sleep in the other periods that ended this day |
 | `resting_hr_bpm` | bpm | no main sleep, or fewer than 12 samples | The night's resting heart rate: the 10th percentile of the heart-rate samples of worn minutes in the main sleep (§4.5) |
 | `rhr_samples` | count, at most 255 | never | The number of samples it was taken from |
+| `altitude_m` | metres above sea level, whole number | no main sleep, or no fresh altitude that night | The altitude where the phone was that night, with Record altitude on (§9.4): from the last [altitude try](#altitudes) that has a fresh position with an altitude, between 12 hours before `sleep_start` and `sleep_end`. Usually that is the daily save at 23:55 the evening before. Resting heart rate rises from about 1,600 m (brief §3.17) |
+| `position_acc_m` | metres, whole number | as `altitude_m` | The accuracy of that position, as the phone gave it: its horizontal accuracy, the only margin of error the Pebble app passes on. The altitude is usually less accurate than this. A position of ±1,000 m or more is a rough one, and its altitude can be tens of metres off |
 | `sri_7d` | −100 to 100, whole number | less than 120 h of comparable minutes | Sleep Regularity Index over this day and the 7 days before it (§4.4). Pebble's sleep detection differs from the published method, so compare values with each other, not with the literature |
 | `utc_offset_min` | minutes | never | The watch's UTC offset at the day's start |
 | `flags` | number | never | The sum of the day flags below |
@@ -102,7 +104,7 @@ The archive is one JSON object on one line, in UTF-8. This is a shortened exampl
 | Field | Value | Meaning |
 | --- | --- | --- |
 | `format` | `"baseline-export"` | Identifies the file |
-| `schema_version` | `2` | The archive's layout. A reader should refuse a value it does not know; the decoder reads 1 and 2 |
+| `schema_version` | `3` | The archive's layout. A reader should refuse a value it does not know; the decoder reads 1, 2 and 3 |
 | `exported_at` | text | The phone's local time at export, with its UTC offset |
 | `app_version` | text or null | The watch app's version when the watch last connected: `major.minor.patch`, or `major.minor` from an app before 0.2.0. Null if the watch never connected |
 | `algo_version` | number or null | The watch's algorithm version when it last connected. Each day in `daily` has its own |
@@ -114,6 +116,7 @@ The archive is one JSON object on one line, in UTF-8. This is a shortened exampl
 | `sleep_bitmaps`, `worn_bitmaps` | object | Per date, one bit per clock minute ([below](#bitmaps)) |
 | `bitmap_encoding` | text | The bitmaps' bit order, in words |
 | `utc_offsets` | array | The watch's UTC offset over time (§4, D-111), oldest first. Each entry holds from `from` (UTC) until the next entry's `from`; the first also covers all earlier time. `utc_offset_min` is in minutes, positive east of UTC, daylight-saving time included. `exact` is true for a daylight-saving change, found to the second from the time zone's rules, and false for a change of time zone, which happened at or before `from`: the watch notices one only when the app runs. Empty when the phone has no record yet (it has not synced since app 0.3) |
+| `altitudes` | array | Every altitude try, oldest first ([below](#altitudes)). Empty when Record altitude has never been on |
 | `minutes` | object | The minute records and each day's start ([below](#minutes)) |
 
 ### Sessions
@@ -127,6 +130,27 @@ Each session is `{ "type", "start", "end" }`, as PebbleOS reported it, with the 
 | `walk`, `run`, `workout` | Walks, runs and workouts, as PebbleOS recorded them |
 
 A type the app does not know appears as its HealthActivity number, written as text.
+
+### Altitudes
+
+With Record altitude on (§9.4), the phone asks for its position each time Baseline opens on the watch, the daily save included, and keeps one try. The archive lists every try:
+
+```json
+{ "time": "2026-12-12T22:55:03Z", "source": "launch", "wait_ms": 2140,
+  "altitude_m": 128, "position_acc_m": 6, "fresh": true, "error": null }
+```
+
+| Field | Value | Meaning |
+| --- | --- | --- |
+| `time` | UTC, to the second | When the try started |
+| `source` | `launch`, `now` or `on` | What started it: Baseline opening on the watch, Record now on the settings page, or turning Record altitude on |
+| `wait_ms` | milliseconds | How long this try's position took to come; without a position, how long the try waited (10,000 at most) |
+| `altitude_m` | metres, whole number, or null | The position's altitude. Null when the position had none, or there was no position |
+| `position_acc_m` | metres, whole number, or null | The position's horizontal accuracy (see `position_acc_m` in [the CSV](#summary-csv)) |
+| `fresh` | true or false | True when the position came from the phone during the try. False when the only position was the one the Pebble app had kept from before: it comes at once, and its age is unknown, so it may be from another place |
+| `error` | text or null | Why there is no position: `no answer` (nothing within 10 seconds), `no geolocation`, or the phone's message, such as `Location permission not granted` |
+
+A try keeps no coordinates, only the altitude. The daily rows take only fresh tries; the archive keeps the others so you can see how often a fresh position came.
 
 ### Bitmaps
 
@@ -200,7 +224,7 @@ An archive saved through the plugin is always one file, with every day: `part` i
 
 ## Decoding with tools/decode_export.py
 
-`tools/decode_export.py` is the reference decoder. It checks `format`, `schema_version` (1 or 2) and the minute encoding, prints what the file holds, and joins the parts of one archive. When joining, it takes the summaries from the first file given.
+`tools/decode_export.py` is the reference decoder. It checks `format`, `schema_version` (1, 2 or 3) and the minute encoding, prints what the file holds, and joins the parts of one archive. When joining, it takes the summaries from the first file given.
 
 ```bash
 python3 tools/decode_export.py baseline-export-20261208.json
@@ -209,7 +233,7 @@ python3 tools/decode_export.py EXPORT.json [PART2.json …] --minutes minutes.cs
 
 Both CSVs it writes have a header row and CRLF line breaks.
 
-- **`--daily`** writes `daily` as CSV. The result is identical, byte for byte, to the summary CSV of the same export (`test/test_decode.py` tests this).
+- **`--daily`** writes `daily` as CSV, with the columns of that archive (no altitude columns from schema 1 or 2). The result is identical, byte for byte, to the summary CSV of the same export (`test/test_decode.py` tests this).
 - **`--minutes`** writes one row per minute of every day in `minutes.days`:
 
 | Column | Value |
