@@ -5,10 +5,10 @@
 // export.js) and saves them from the page (D-44). Closing it with a button
 // returns one JSON answer to pebblejs://close# (or to the emulator's
 // return_to address); index.js receives it in 'webviewclosed':
-//   { v: 2, settings, saved?: { csv?, archive?: part, full? }, alt_on? }
+//   { v: 2, settings, saved?: { csv?, archive?: part, full? }, alt_on?, alt_tried? }
 // Saving in a folder goes through the phone plugin (§9.3), which tells index.js itself.
-// Record altitude (§9.4) sends alt_on only when its switch changed; Record now asks
-// index.js directly.
+// Record altitude (§9.4) sends alt_on only when its switch changed. Turning it on asks
+// index.js for a try at once, where the app has the page API (then alt_tried).
 //
 // In a launch (§3): only when the user opens the app's settings in the Pebble
 // app; index.js builds the page.
@@ -105,8 +105,7 @@ var CSS = [
   'details[open] summary::after{transform:rotate(90deg)}',
   '.about p{margin:0 0 10px;font-size:15px;line-height:21px}',
   '.save{border:0;border-radius:12px;padding:15px;font:inherit;font-size:17px;font-weight:600;color:#FFFFFF;background:#141414;width:100%}',
-  '.al{font-size:15px;line-height:20px}',
-  '.al+.al{border-top:1px solid #E5E5EA;padding-top:8px}',
+  '.al{margin:0;padding:0 16px 12px;font-size:15px;line-height:20px}',
 ].join('\n');
 
 function sw(id, label, on, help, first) {
@@ -130,41 +129,29 @@ function section(label, body) {
 
 function hide(cond) { return cond ? ' style="display:none"' : ''; }
 
-// One altitude try (altitude.js), newest first on the page. Used both here and in the
-// page's script, so it needs nothing from outside.
-function altRow(e) {
+// The line under Record altitude: the newest try with an altitude (altitude.js), or none yet.
+// Used both here and in the page's script, so it needs nothing from outside.
+function altLast(e) {
+  if (!e) return 'No altitude yet.';
   var M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   function p2(n) { return n < 10 ? '0' + n : '' + n; }
-  function x(s) {
-    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
   var d = new Date(e.t);
-  var when = d.getDate() + ' ' + M[d.getMonth()] + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
-  var src = e.src === 'now' ? 'Record now' : e.src === 'on' ? 'Turned on' : 'Baseline started';
-  var wait = Math.round(e.ms / 100) / 10 + ' s';
-  var what = e.err === 'no answer' ? 'No answer · ' + wait : e.err ? 'Error: ' + x(e.err) + ' · ' + wait
-           : (e.alt === null ? 'No altitude' : e.alt + ' m') + (e.acc === null ? '' : ' · position ±' + e.acc + ' m') +
-             (e.fresh ? ' · ' + wait : ' · not fresh: the Pebble app’s last known position');
-  return '<div class="al"><div>' + when + ' · ' + src + '</div><div class="sm">' + what + '</div></div>';
+  return 'Last altitude: ' + e.alt + ' m on ' + d.getDate() + ' ' + M[d.getMonth()] + ' ' + p2(d.getHours()) + ':' +
+         p2(d.getMinutes()) + (e.acc === null ? '' : ', position ±' + e.acc + ' m') + '.' +
+         (e.fresh ? '' : ' Not fresh: the Pebble app’s last known position.');
 }
 
-function altSection(st) {
-  var a = st.alt || { on: false, recent: [] }, rows = '';
-  for (var i = 0; i < a.recent.length; i++) rows += altRow(a.recent[i]);
-  return section('Altitude',
-    sw('alt_on', 'Record altitude', a.on,
-       'Altitude raises resting heart rate, and the watch can’t measure it. Each time Baseline opens on the ' +
-       'watch, the nightly save included, this phone asks the Pebble app for its position and keeps the ' +
-       'altitude and how accurate the position was: never where you were. They stay on this phone and go ' +
-       'into the export, next to each night’s resting heart rate. ' +
-       'The Pebble app asks for your permission to use your location the first time: when you save with ' +
-       'this turned on<span id="alt_perm" style="display:none">, or when you tap Record now</span>. ' +
-       'While it is on, each sync starts up to 10 seconds later.', true) +
-    '<div class="pad sep">' +
-      '<button type="button" class="b2" id="alt_now" style="display:none">Record now</button>' +
-      '<p class="sm" id="alt_status" style="display:none" aria-live="polite"></p>' +
-      '<div class="pad" id="alt_log" style="padding:0;gap:8px">' + (rows || '<p class="sm">No altitudes yet.</p>') + '</div>' +
-    '</div>');
+// Record altitude, under Resting heart rate.
+function altPart(st) {
+  var a = st.alt || { on: false, last: null };
+  return sw('alt_on', 'Record altitude', a.on,
+      'Altitude raises resting heart rate, and the watch can’t measure it. Each time Baseline opens on the watch, ' +
+      'the nightly save included, this phone keeps its altitude and how accurate its position was: never where ' +
+      'you were. They stay on this phone and go into the export, next to each night’s resting heart rate. ' +
+      'The Pebble app asks for your permission to use your location when you ' +
+      '<span id="alt_perm">save with this turned on</span>. Each sync then starts up to 10 seconds later.') +
+    '<p class="al" id="alt_last">' + esc(altLast(a.last)) + '</p>' +
+    '<p class="hp" id="alt_status" style="display:none" aria-live="polite"></p>';
 }
 
 // The watch's texts (src/c/text.c: jdv_about_text, jdv_accuracy_text), for the phone.
@@ -190,6 +177,7 @@ function pageMain(cfg) {
   var $ = function (id) { return document.getElementById(id); };
   var fixed = cfg.values.zone_fixed, age60 = cfg.values.age60;
   var saved = {};
+  var altTried = false;  // a try was made as Record altitude was turned on
 
   function show(id, on) { var e = $(id); if (e) e.style.display = on ? '' : 'none'; }
   function seg(id, v) {
@@ -226,6 +214,7 @@ function pageMain(cfg) {
   }
   $('restore').onclick = function () {
     setControls(cfg.defaults);
+    $('alt_on').checked = false;  // Record altitude is off by default too (§9.4)
     $('restore_help').textContent = 'Defaults restored. Tap Save settings to send them to the watch.';
   };
 
@@ -246,7 +235,8 @@ function pageMain(cfg) {
     if (!v) return;
     var r = { v: 2, settings: v };
     if (saved.csv || saved.archive) r.saved = saved;
-    if ($('alt_on') && $('alt_on').checked !== cfg.altOn) r.alt_on = $('alt_on').checked;
+    if ($('alt_on').checked !== cfg.altOn) r.alt_on = $('alt_on').checked;
+    if (r.alt_on === true && altTried) r.alt_tried = true;
     for (var k in extra) r[k] = extra[k];
     var m = /[?&]return_to=([^&]*)/.exec(location.search);
     location.href = (m ? decodeURIComponent(m[1]) : 'pebblejs://close#') + encodeURIComponent(JSON.stringify(r));
@@ -414,33 +404,33 @@ function pageMain(cfg) {
   }
 
   // ---------------------------------------------------------- Record altitude (§9.4, D-120)
-  // Record now asks index.js, which answers once the try is over (at most 10 s).
-  function altStatus(msg) { $('alt_status').textContent = msg; show('alt_status', true); }
-  if ($('alt_now') && PB && typeof PB.sendMessage === 'function') {
-    show('alt_now', true);
-    show('alt_perm', true);
-    $('alt_now').onclick = function () {
-      $('alt_now').disabled = true;
-      altStatus('Asking the Pebble app for this phone’s position (up to 10 seconds)…');
-      var timer;
-      var wait = new Promise(function (ok) { timer = setTimeout(function () { ok(null); }, 20000); });
-      Promise.race([PB.sendMessage('pkjs', { type: 'alt_now' }), wait]).then(function (r) {
-        clearTimeout(timer);
-        if (!r || !r.entry) {
-          altStatus('No answer from Baseline on this phone (' + ((r && r.error) || 'no reply') + ').');
-          return;
-        }
-        var log = $('alt_log');
-        if (!log.querySelector('.al')) log.innerHTML = '';
-        log.insertAdjacentHTML('afterbegin', altRow(r.entry));
-        altStatus(r.entry.err ? 'No position: see the first try below.'
-                  : r.entry.fresh ? 'Done: the first try below.' : 'No fresh position: see the first try below.');
-      }, function (e) {
-        clearTimeout(timer);
-        altStatus('Could not ask (' + ((e && (e.message || e.name)) || e) + ').');
-      }).then(function () { $('alt_now').disabled = false; });
-    };
-  }
+  // Turning it on asks index.js for a try at once, while the Pebble app is in front to ask for
+  // the permission; index.js answers when the try is over (at most 10 s). Without the page API
+  // the try comes when the page is saved.
+  var altApi = !!(PB && typeof PB.sendMessage === 'function'), altBusy = false;
+  function altStatus(msg) { $('alt_status').textContent = msg; show('alt_status', !!msg); }
+  if (altApi) $('alt_perm').textContent = 'turn this on';
+  $('alt_on').onchange = function () {
+    if (!$('alt_on').checked || !altApi || altBusy) return;
+    altBusy = true;
+    altStatus('Looking for this phone’s position (up to 10 seconds)…');
+    var timer;
+    var wait = new Promise(function (ok) { timer = setTimeout(function () { ok(null); }, 20000); });
+    Promise.race([PB.sendMessage('pkjs', { type: 'alt_try' }), wait]).then(function (r) {
+      clearTimeout(timer);
+      var e = r && r.entry;
+      if (!e) {
+        altStatus('No answer from Baseline on this phone (' + ((r && r.error) || 'no reply') + ').');
+        return;
+      }
+      altTried = true;
+      if (e.alt !== null) $('alt_last').textContent = altLast(e);
+      altStatus(e.err ? 'No position: ' + e.err + '.' : e.alt === null ? 'The position had no altitude.' : '');
+    }, function (x) {
+      clearTimeout(timer);
+      altStatus('Could not ask (' + ((x && (x.message || x.name)) || x) + ').');
+    }).then(function () { altBusy = false; });
+  };
 
   // The plugin may start after the page: listen for it as well.
   if (hasBridge) {
@@ -552,14 +542,14 @@ function html(st) {
       sw('hide_nights', 'Hide individual nights', v.hide_nights, 'Weekly averages only, never last night alone.', true)) +
     section('Resting heart rate',
       sw('rhr_note', 'Note when higher than usual', v.rhr_note,
-         'After 3 nights at 5+ bpm above your baseline. A line of text on the watch; no alerts.', true)) +
+         'After 3 nights at 5+ bpm above your baseline. A line of text on the watch; no alerts.', true) +
+      altPart(st)) +
     '<section><div class="cd"><button type="button" class="rw rb" id="restore">Restore defaults</button>' +
       '<p class="hp" id="restore_help" aria-live="polite">Sets every setting above to its default. ' +
       'Nothing changes on the watch until you tap Save settings.</p></div></section>' +
     section('Data on this phone', dataSection(st)) +
     exportSection(st) +
     aboutSection() +
-    altSection(st) +
     '<button type="button" class="save" id="save">Save settings</button>';
 
   var cfg = {
@@ -577,7 +567,7 @@ function html(st) {
          '<meta name="viewport" content="width=device-width,initial-scale=1">' +
          '<title>Baseline settings</title><style>' + CSS + '</style></head>' +
          '<body><main>' + body + '</main>' + data +
-         '<script>var altRow = ' + altRow.toString() + ';\n' +
+         '<script>var altLast = ' + altLast.toString() + ';\n' +
          '(' + pageMain.toString() + ')(' + JSON.stringify(cfg).replace(/</g, '\\u003c') + ');</script>' +
          '</body></html>';
 }
@@ -588,6 +578,6 @@ function url(st) {
 }
 
 module.exports = {
-  html: html, url: url, dateRange: dateRange, syncTime: syncTime, altRow: altRow,
+  html: html, url: url, dateRange: dateRange, syncTime: syncTime, altLast: altLast,
   ZONE_MIN: ZONE_MIN, ZONE_MAX: ZONE_MAX, DEFAULTS: DEFAULTS,
 };

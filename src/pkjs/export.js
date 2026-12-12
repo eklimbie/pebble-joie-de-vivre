@@ -184,7 +184,7 @@ function readJSON(get, key) {
 
 // A try as altitude.js keeps it: t (ms), src, ms (the wait), alt and acc (whole metres or null),
 // fresh, err (text or null).
-var ALT_SOURCES = ['launch', 'now', 'on'];
+var ALT_SOURCES = ['launch', 'on'];
 function isNum(v) { return typeof v === 'number' && isFinite(v); }
 function isNumOrNull(v) { return v === null || isNum(v); }
 function okTry(e) {

@@ -143,7 +143,7 @@ With Record altitude on (§9.4), the phone asks for its position each time Basel
 | Field | Value | Meaning |
 | --- | --- | --- |
 | `time` | UTC, to the second | When the try started |
-| `source` | `launch`, `now` or `on` | What started it: Baseline opening on the watch, Record now on the settings page, or turning Record altitude on |
+| `source` | `launch` or `on` | What started it: Baseline opening on the watch, or turning Record altitude on in the settings page |
 | `wait_ms` | milliseconds | How long this try's position took to come; without a position, how long the try waited (10,000 at most) |
 | `altitude_m` | metres, whole number, or null | The position's altitude. Null when the position had none, or there was no position |
 | `position_acc_m` | metres, whole number, or null | The position's horizontal accuracy (see `position_acc_m` in [the CSV](#summary-csv)) |

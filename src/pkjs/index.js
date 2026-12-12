@@ -674,8 +674,8 @@ Pebble.addEventListener('configmessage', function (e) {
   if (m && m.type === 'saved' && m.saved && typeof m.saved === 'object') {
     noteSaved(m.saved, Date.now());
     if (e.respond) e.respond({ ok: true });
-  } else if (m && m.type === 'alt_now') {  // Record now (§9.4): answered when the try is over
-    alt.take('now', function (entry) {
+  } else if (m && m.type === 'alt_try') {  // Record altitude turned on (§9.4): answered when the try is over
+    alt.take('on', function (entry) {
       console.log('altitude: ' + altitude.describe(entry));
       if (e.respond) e.respond({ entry: entry });
     });
@@ -692,11 +692,14 @@ Pebble.addEventListener('webviewclosed', function (e) {
   }
   applySettings(r.settings && typeof r.settings === 'object' ? r.settings : r);  // version 1: the settings alone
   if (r.saved && typeof r.saved === 'object') noteSaved(r.saved, Date.now());
-  // Record altitude (§9.4): the page sends it only when its switch changed.
+  // Record altitude (§9.4): the page sends alt_on only when its switch changed, and alt_tried
+  // when it already had a try made as the switch was turned on.
   if (typeof r.alt_on === 'boolean' && r.alt_on !== alt.on()) {
     alt.setOn(r.alt_on);
     console.log('altitude: recording ' + (r.alt_on ? 'on' : 'off'));
     // While the Pebble app is still in front, so it can ask for the permission.
-    if (r.alt_on) alt.take('on', function (en) { console.log('altitude: ' + altitude.describe(en)); });
+    if (r.alt_on && r.alt_tried !== true) {
+      alt.take('on', function (en) { console.log('altitude: ' + altitude.describe(en)); });
+    }
   }
 });

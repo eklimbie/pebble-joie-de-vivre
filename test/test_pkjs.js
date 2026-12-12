@@ -792,7 +792,7 @@ eq(JSON.stringify(r1.done[0]), JSON.stringify({ t: Date.UTC(2026, 11, 12, 22, 55
 gr.ok(pos(140, 3));
 eq(r1.done.length, 1, 'try: nothing after the end');
 var gq = fakeGeo(), r2 = altRig(gq, { on: true });
-r2.take('now');
+r2.take('on');
 r2.at(100);
 gq.fail({ message: 'Location error: kCLErrorDomain error 0' });  // the kept answer can be an error
 eq(r2.done.length, 0, 'try: another error does not end it');
@@ -811,7 +811,7 @@ r4.take();
 eq(r4.done[0].err, 'not here', 'try: watchPosition throws');
 eq(altMod.describe({ err: 'no answer', ms: 10000 }), 'no answer after 10000 ms', 'log line: error');
 
-// Months: a try in each of two months, kept apart and read back in order; the page's ten newest.
+// Months: a try in each of two months, kept apart and read back in order; the page's last altitude.
 var r5 = altRig(fakeGeo(function (ok) { ok(pos(1, 1)); }), { on: true });
 r5.clock = Date.UTC(2026, 10, 30, 23, 30);
 for (var ri = 0; ri < 12; ri++) {
@@ -822,9 +822,12 @@ for (var ri = 0; ri < 12; ri++) {
 eq(JSON.parse(r5.data.alt).months.join(), '2026-11,2026-12', 'months: both listed');
 eq(JSON.parse(r5.data['a:2026-11']).length, 1, 'months: the first under November');
 eq(exporter.altitudes(function (k) { return r5.data[k] || null; }).length, 12, 'months: all read back');
-var rec = r5.a.page().recent;
-eq(rec.length, altMod.RECENT, 'page: the ten newest');
-check(rec[0].t > rec[1].t && rec[9].t === Date.UTC(2026, 11, 1, 1, 30), 'page: newest first, across months');
+eq(r5.a.page().last.t, Date.UTC(2026, 11, 1, 10, 30), 'page: the last altitude');
+var r5b = altRig(fakeGeo(), { on: true, months: ['2026-11'] }, { 'a:2026-11': r5.data['a:2026-11'] });
+r5b.take();
+r5b.timeUp();  // no answer: no altitude
+eq(r5b.a.page().last.t, Date.UTC(2026, 10, 30, 23, 30), 'page: the last try with an altitude, months back');
+eq(altRig(fakeGeo(), { on: true }).a.page().last, null, 'page: no altitude yet');
 
 // The altitude test's tries (key "alt" with a log) are dropped; the switch stays as it was.
 var r6 = altRig(fakeGeo(), { on: true, log: [{ t: 1, src: 'test', ms: 5, alt: 100, acc: 5, err: null }] });
@@ -838,30 +841,34 @@ var a7 = phone(0, { alt: '{"on":"yes","months":5}' }, { geo: fakeGeo(function (o
 eq(hellos(a7), 1, 'alt damaged: off, HELLO at once');
 eq(tries(a7).length, 0, 'alt damaged: no try');
 
-// The page: the section, the switch, the tries newest first, each kind said.
+// The page: Record altitude under Resting heart rate, with the last altitude; no list of tries.
 var a8data = altOn(), a8t = Date.UTC(2026, 11, 12, 21, 0), a8m = exporter.altMonth(a8t);
 a8data['a:' + a8m] = JSON.stringify([
   { t: a8t, src: 'on', ms: 1240, alt: 2590, acc: 35, fresh: true, err: null },
   { t: a8t + 60000, src: 'launch', ms: 2, alt: 444, acc: 65, fresh: false, err: null },
-  { t: a8t + 120000, src: 'now', ms: 10000, alt: null, acc: null, fresh: false, err: 'no answer' },
+  { t: a8t + 120000, src: 'launch', ms: 10000, alt: null, acc: null, fresh: false, err: 'no answer' },
   { t: a8t + 180000, src: 'launch', ms: 3100, alt: null, acc: 1414, fresh: true, err: null },
-  { t: a8t + 240000, src: 'launch', ms: 3, alt: 1, acc: 1, fresh: 'yes', err: null },  // not well formed
+  { t: a8t + 240000, src: 'now', ms: 3, alt: 1, acc: 1, fresh: true, err: null },  // not well formed
 ]);
 a8data.alt = JSON.stringify({ on: true, months: [a8m] });
-var a8 = phone(0, a8data, { geo: fakeGeo(function (ok) { ok(pos(1, 1)); ok(pos(2, 2)); }) });
+var a8 = phone(0, a8data, { geo: fakeGeo(null) });  // this launch's try: no answer
 var h8 = page(a8);
-check(/<p class="lb">Altitude<\/p>/.test(h8), 'page: altitude section');
+var rhr8 = h8.indexOf('>Resting heart rate<'), restore8 = h8.indexOf('id="restore"');
+check(rhr8 > 0 && h8.indexOf('Record altitude') > rhr8 && h8.indexOf('Record altitude') < restore8,
+      'page: Record altitude under Resting heart rate');
 check(/id="alt_on" checked/.test(h8), 'page: the switch is on');
-check(/2590 m · position ±35 m · 1\.2 s/.test(h8), 'page: a fresh try');
-check(/444 m · position ±65 m · not fresh: the Pebble app’s last known position/.test(h8), 'page: a try not fresh');
-check(/No answer · 10 s/.test(h8), 'page: no answer');
-check(/No altitude · position ±1414 m · 3\.1 s/.test(h8), 'page: no altitude');
-check(h8.indexOf('No altitude') < h8.indexOf('No answer') && h8.indexOf('No answer') < h8.indexOf('444 m'),
-      'page: newest first');
-check(h8.indexOf('Record now') > 0 && !/Delete results|Test now|prototype\)/.test(h8), 'page: Record now, nothing of the test');
+var d8 = new Date(a8t + 60000);
+check(h8.indexOf('Last altitude: 444 m on ' + d8.getDate() + ' Dec ' + ('0' + d8.getHours()).slice(-2) + ':' +
+                 ('0' + d8.getMinutes()).slice(-2) + ', position ±65 m. Not fresh: the Pebble app’s last known position.') > 0,
+      'page: the last altitude, past the tries without one');
+check(!/Record now|Test now|Delete results|2590 m|<p class="lb">Altitude</.test(h8), 'page: no list, no button');
 eq(tries(a8).length, 5, 'page: the try at this launch added, the one not well formed left out');
+var pageMod = load('./settings_page');
+eq(pageMod.altLast(null), 'No altitude yet.', 'page: no altitude yet');
+check(/^Last altitude: 128 m on \d+ \w{3} \d\d:\d\d\.$/.test(
+  pageMod.altLast({ t: a8t, src: 'on', ms: 900, alt: 128, acc: null, fresh: true, err: null })), 'page: fresh, no accuracy');
 
-// The page turns it on (a try right away) and off; Record now through the page's message.
+// The page turns it on (a try right away, unless the page made one) and off; the page's try.
 var g9 = fakeGeo(function (ok) { ok(pos(1, 1)); ok(pos(2590.4, 35.2)); });
 var a9 = phone(0, {}, { geo: g9 });
 var cur9 = load('./settings_page').DEFAULTS;
@@ -871,18 +878,16 @@ eq(tries(a9)[0].src, 'on', 'page: a try when turned on');
 answer(a9, { v: 2, settings: cur9, alt_on: false });
 eq(JSON.parse(a9.data.alt).on, false, 'page: turned off');
 eq(g9.calls.length, 1, 'page: no try when turned off');
-answer(a9, { v: 2, settings: cur9, alt_test: true, alt_clear: true });
-eq(JSON.parse(a9.data.alt).on, false, 'page: the test\'s fields mean nothing');
-eq(tries(a9).length, 1, 'page: nothing deleted');
+answer(a9, { v: 2, settings: cur9, alt_on: true, alt_tried: true });
+eq(JSON.parse(a9.data.alt).on, true, 'page: turned on again');
+eq(g9.calls.length, 1, 'page: no second try when the page made one');
 var reply9 = null;
-a9.emit('configmessage', { data: JSON.stringify({ type: 'alt_now' }), respond: function (r) { reply9 = r; } });
-check(reply9 && reply9.entry && reply9.entry.src === 'now' && reply9.entry.alt === 2590, 'Record now: answered');
-eq(tries(a9).length, 2, 'Record now: kept, also when off');
-
-// The page escapes an error message.
-var pageMod = load('./settings_page');
-check(/Error: &lt;b&gt;x&lt;\/b&gt;/.test(pageMod.altRow({ t: 0, src: 'now', ms: 5, alt: null, acc: null, fresh: false,
-                                                           err: '<b>x</b>' })), 'page: error text escaped');
+a9.emit('configmessage', { data: JSON.stringify({ type: 'alt_try' }), respond: function (r) { reply9 = r; } });
+check(reply9 && reply9.entry && reply9.entry.src === 'on' && reply9.entry.alt === 2590, 'page\'s try: answered');
+eq(tries(a9).length, 2, 'page\'s try: kept');
+var reply9b = null;
+a9.emit('configmessage', { data: { type: 'alt_now' }, respond: function (r) { reply9b = r; } });
+eq(JSON.stringify(reply9b), '{"error":"unknown message"}', 'page: Record now is gone');
 
 // The export: each night's altitude, from the last fresh try with one from 12 hours before the
 // main sleep started until it ended; every try in the archive. UTC+1, +2 from 28 March 2027.

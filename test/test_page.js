@@ -48,13 +48,9 @@ var STATES = {
 // The summaries alone are too big for the page: the summary only (D-85).
 STATES.toobig = Object.assign({}, STATES.settings, { archive: null, too_big: true });
 
-// Record altitude (§9.4) on, with a try of each kind, newest first.
-STATES.alt = Object.assign({}, STATES.settings, { alt: { on: true, recent: [
-  { t: NOW - 60000, src: 'launch', ms: 3100, alt: null, acc: 1414, fresh: true, err: null },
-  { t: NOW - 3600000, src: 'launch', ms: 10000, alt: null, acc: null, fresh: false, err: 'no answer' },
-  { t: NOW - 86400000, src: 'launch', ms: 2, alt: 2590, acc: 35, fresh: false, err: null },
-  { t: NOW - 86400000 * 2, src: 'on', ms: 1240, alt: 2590, acc: 35, fresh: true, err: null },
-] } });
+// Record altitude (§9.4) on, with a last altitude that was not fresh.
+STATES.alt = Object.assign({}, STATES.settings, { alt: { on: true,
+  last: { t: NOW - 86400000, src: 'launch', ms: 2, alt: 2590, acc: 35, fresh: false, err: null } } });
 
 // The Pebble app's page API (2.0+, D-86) as a fake: ?api=plugin (plugin ready at once), late (ready
 // after 1.5 s), noplugin (only the phone script); &pick=ok|abort|denied; &export=ok|gone.
@@ -67,8 +63,8 @@ var FAKE_API = '(' + function () {
   window.Pebble = {
     sendMessage: function (target, msg) {
       calls.push({ target: target, msg: msg });
-      if (target === 'pkjs' && msg.type === 'alt_now') {  // Record now (§9.4)
-        return Promise.resolve({ entry: { t: Date.now(), src: 'now', ms: 1800, alt: 512, acc: 20, fresh: true, err: null } });
+      if (target === 'pkjs' && msg.type === 'alt_try') {  // Record altitude turned on (§9.4)
+        return Promise.resolve({ entry: { t: Date.now(), src: 'on', ms: 1800, alt: 512, acc: 20, fresh: true, err: null } });
       }
       if (target === 'pkjs') return Promise.resolve({ ok: true });
       if (msg.type === 'status') return Promise.resolve({ folder: folder });
@@ -378,21 +374,19 @@ async function main() {
     a = await answer(8);
     eq(JSON.stringify(a.settings), JSON.stringify(DEFAULTS), 'restore: the defaults saved');
 
-    // 8. Record altitude (§9.4, D-120). Off and empty on a page without tries.
+    // 8. Record altitude (§9.4, D-120), under Resting heart rate. Off, no altitude yet.
     await open('settings');
     eq(await js('document.getElementById("alt_on").checked'), false, 'alt: off by default');
-    eq(await text('alt_log'), 'No altitudes yet.', 'alt: no tries yet');
-    // Without the app's API: no Record now; the switch goes in the answer only when it changed.
+    eq(await text('alt_last'), 'No altitude yet.', 'alt: no altitude yet');
+    eq(await js('!!document.getElementById("alt_on").closest("section").querySelector("#rhr_note")'), true,
+       'alt: in the Resting heart rate section');
+    // Without the app's API: the last altitude; the switch goes in the answer only when it changed.
     await open('alt');
     await shot('page-alt.png');
-    eq(await shown('alt_now'), 'none', 'alt: no API, no Record now');
-    eq(await shown('alt_perm'), 'none', 'alt: no API, the permission comes on Save only');
-    body = await js('document.getElementById("alt_log").innerText');
-    check(/No altitude · position ±1414 m · 3\.1 s/.test(body), 'alt: no altitude');
-    check(/No answer · 10 s/.test(body), 'alt: no answer');
-    check(/2590 m · position ±35 m · not fresh: the Pebble app’s last known position/.test(body), 'alt: not fresh');
-    check(/Turned on\s+2590 m · position ±35 m · 1\.2 s/.test(body), 'alt: fresh');
-    check(body.indexOf('No altitude') < body.indexOf('No answer'), 'alt: newest first');
+    eq(await text('alt_perm'), 'save with this turned on', 'alt: no API, the permission comes on Save');
+    check(/^Last altitude: 2590 m on \d+ \w{3} \d\d:\d\d, position ±35 m\. Not fresh: the Pebble app’s last known position\.$/
+          .test(await text('alt_last')), 'alt: the last altitude, not fresh');
+    eq(await js('document.querySelectorAll("#alt_now, #alt_log, #alt_del").length'), 0, 'alt: no Record now, no list');
     await click('save');
     a = await answer(9);
     eq(Object.keys(a).sort().join(), 'settings,v', 'alt: unchanged, not in the answer');
@@ -401,21 +395,24 @@ async function main() {
     await click('save');
     a = await answer(10);
     eq(a.alt_on, false, 'alt: turned off in the answer');
-    // With the app's API: Record now puts its try first.
-    await open('alt', 'api=noplugin');
-    check(await shown('alt_now') !== 'none', 'alt: Record now shown');
-    check(await shown('alt_perm') !== 'none', 'alt: the permission also comes on Record now');
-    await click('alt_now');
+    // Restore defaults turns it off as well.
+    await open('alt');
+    await click('restore');
+    eq(await js('document.getElementById("alt_on").checked'), false, 'alt: off after Restore defaults');
+    // With the app's API: turning it on asks for a try at once, and its altitude shows.
+    await open('settings', 'api=noplugin');
+    eq(await text('alt_perm'), 'turn this on', 'alt: the permission comes when it is turned on');
+    await click('alt_on');
     await sleep(300);
-    eq(await text('alt_status'), 'Done: the first try below.', 'alt: Record now done');
-    check(/^\d+ \w{3} \d\d:\d\d · Record now512 m · position ±20 m · 1\.8 s$/.test(
-      await js('document.querySelector("#alt_log .al").textContent')), 'alt: Record now try first');
-    await shot('page-alt-now.png');
     var altCalls = (await js('window.__calls')).filter(function (x) { return x.target === 'pkjs'; });
-    eq(altCalls.map(function (x) { return x.msg.type; }).join(), 'alt_now', 'alt: the phone script asked');
+    eq(altCalls.map(function (x) { return x.msg.type; }).join(), 'alt_try', 'alt: the phone script asked');
+    check(/^Last altitude: 512 m on \d+ \w{3} \d\d:\d\d, position ±20 m\.$/.test(await text('alt_last')),
+          'alt: the new altitude shows');
+    eq(await shown('alt_status'), 'none', 'alt: nothing more to say');
+    await shot('page-alt-on.png');
     await click('save');
     a = await answer(11);
-    eq(Object.keys(a).sort().join(), 'settings,v', 'alt: nothing else in the answer');
+    eq(JSON.stringify([a.alt_on, a.alt_tried]), '[true,true]', 'alt: on, the try already made');
     c.close();
     browser.close();
   } finally {

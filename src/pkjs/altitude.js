@@ -19,7 +19,7 @@
 // none) and passes no vertical accuracy: the horizontal accuracy is the only margin of error.
 //
 // In a launch (§3): step 3, on the phone: index.js takes a try on 'ready', before HELLO, and
-// when the settings page asks for one.
+// when Record altitude is turned on in the settings page.
 // Spec: §9.1, §9.4; D-120; S21.
 
 var exporter = require('./export');
@@ -27,7 +27,6 @@ var exporter = require('./export');
 var WAIT = 10000;     // a try ends after this long (ms)
 var CACHED_MS = 300;  // a first answer within this long is the Pebble app's kept position
 var GOOD_M = 50;      // a fresh position this accurate, with an altitude, ends the try at once
-var RECENT = 10;      // the tries the settings page shows
 
 function isNum(v) { return typeof v === 'number' && isFinite(v); }
 function whole(v) { return isNum(v) ? Math.round(v) : null; }
@@ -111,21 +110,20 @@ function create(raw, get, keep, geo, later, now) {
     }
   }
 
-  // The last RECENT tries, newest first.
-  function recent() {
-    var out = [];
-    for (var i = st.months.length - 1; i >= 0 && out.length < RECENT; i--) {
+  // The newest try with an altitude, or null.
+  function last() {
+    for (var i = st.months.length - 1; i >= 0; i--) {
       var list = exporter.altTries(get, st.months[i]);
-      for (var j = list.length - 1; j >= 0 && out.length < RECENT; j--) out.push(list[j]);
+      for (var j = list.length - 1; j >= 0; j--) if (list[j].alt !== null) return list[j];
     }
-    return out;
+    return null;
   }
 
   return {
     on: function () { return st.on; },
     setOn: function (on) { st.on = on === true; keep('alt', st); },
     take: take,
-    page: function () { return { on: st.on, recent: recent() }; },  // for the settings page
+    page: function () { return { on: st.on, last: last() }; },  // for the settings page
   };
 }
 
@@ -139,5 +137,5 @@ function describe(e) {
 
 module.exports = {
   clean: clean, create: create, describe: describe,
-  WAIT: WAIT, CACHED_MS: CACHED_MS, GOOD_M: GOOD_M, RECENT: RECENT,
+  WAIT: WAIT, CACHED_MS: CACHED_MS, GOOD_M: GOOD_M,
 };
